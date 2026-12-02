@@ -66,6 +66,29 @@ end
 
 SwimAction(; sight = false, turn = 0.0, follow = false) = SwimAction(sight, turn, follow)
 
+"""
+What the agent sees after a cycle (POMDP only):
+- `sighted`: whether it sighted this cycle (always equal to the action's `sight`)
+- `bearing`: the buoy's bearing relative to its heading, rad, noisy; exactly 0.0 when
+  not sighted, so observations without a sight compare equal
+- `range`: rough distance to the buoy, m, from its apparent size (log-normal noise,
+  ~σ_range relative); exactly 0.0 when not sighted
+- `offset`: lateral offset from the start–buoy line (the agent's y), m, from lining the
+  buoy up with a landmark behind it (Gaussian noise σ_offset); exactly 0.0 when not
+  sighted
+- `following`: whether it is on someone's feet (noisy flag)
+- `in_reach`: whether a leader is within reach to follow, or already being followed
+  (noisy flag)
+"""
+struct SwimObs
+    sighted::Bool
+    bearing::Float64
+    range::Float64
+    offset::Float64
+    following::Bool
+    in_reach::Bool
+end
+
 agent(s::SwimState) = s.swimmers[AGENT]
 following(sw::Swimmer) = sw.leader != 0
 pausing(sw::Swimmer) = sw.pause > 1e-9   # matches EPS in drafting.jl

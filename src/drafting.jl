@@ -160,3 +160,21 @@ function check_invariants(p::SwimParams, s::SwimState)
     end
     return nothing
 end
+
+"""
+    nearest_leader(p, s)
+
+The leader the agent would be assigned if it chose "follow" now: the nearest field
+swimmer that is free to lead and has the agent inside its draft zone. 0 if none.
+"""
+function nearest_leader(p::SwimParams, s::SwimState)
+    sw = s.swimmers
+    fol = followers(sw)
+    best_g, best_j = Inf, 0
+    for j in eachindex(sw)
+        (j != AGENT && can_lead(sw, j) && fol[j] == 0) || continue
+        g = zone_gap(p, sw[AGENT], sw[j])
+        g !== nothing && g < best_g && ((best_g, best_j) = (g, j))
+    end
+    return best_j
+end

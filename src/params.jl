@@ -32,7 +32,7 @@
     strokes_per_cycle::Int      = 3                # converts N_k strokes into seconds
 
     # heading and motion noise (rates per second of swimming)
-    δmax::Float64               = deg2rad(30.0)    # max turn per cycle
+    δmax::Float64               = deg2rad(90.0)    # max turn per cycle (turning radius ≈ 2.3 m < finish radius)
     σψ0::Float64                = deg2rad(5.0)     # initial aim error
     σψ::Float64                 = deg2rad(1.0)     # heading noise, rad/√s
     σ_bias::Float64             = deg2rad(0.15)    # per-swimmer bias ~ N(0, σ_bias²), rad/s
@@ -49,6 +49,12 @@
     g_nom::Float64              = 0.5              # nominal gap behind the leader
     g_max::Float64              = 2.0              # draft lost beyond this gap
     w_lat::Float64              = 0.5              # zone half-width
+
+    # observation (POMDP only)
+    σo::Float64                 = deg2rad(5.0)     # sighted bearing noise
+    σ_range::Float64            = 0.20             # sighted distance: log-normal, ~20% relative
+    σ_offset::Float64           = 10.0             # sighted lateral offset from the course line, m
+    draft_flip::Float64         = 0.10             # chance each draft-status flag is wrong
 
     # simulation
     h_max::Float64              = 0.5              # longest segment inside advance
