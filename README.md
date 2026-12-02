@@ -18,6 +18,20 @@ julia --project=analysis -e 'using Pkg; Pkg.instantiate()'
 julia --project=analysis analysis/demo.jl [seed] [output.gif]   # race animation → results/demo.gif
 ```
 
+## Experiments
+
+Run with threads (`-t auto`); everything writes to `results/`.
+
+```bash
+julia --project=. -t auto experiments/tune_baselines.jl          # best sight interval N per condition (~15 s)
+julia --project=. -t auto experiments/measure_budget.jl          # POMCPOW / oracle vs search budget
+julia --project=. -t auto experiments/run_comparison.jl [queries] [n_seeds] [quick]   # resumable; ~4 h at 300
+julia --project=analysis analysis/plot_results.jl                # figures from results/comparison.csv
+julia --project=analysis -t auto analysis/compare_policies.jl   # all policies on the same races, 4 scenarios
+```
+
+Specs: `docs/simulator_v1.md` (dynamics) and `docs/pomdp_v1.md` (observations, belief, planners, evaluation).
+
 ## Layout
 
 ```
@@ -29,16 +43,20 @@ src/                      the package (`using OpenWaterPOMDP`)
   drafting.jl             draft zone, leader following
   field.jl                rule-based field swimmers
   advance.jl              moves the whole race forward in time
-  pomdp.jl                POMDPs.jl problem definition
-  observation.jl          observation distribution
+  observation.jl          observation model (bearing on sight, noisy draft flags)
+  pomdp.jl                SwimMDP / SwimPOMDP problem definitions
   belief.jl               particle filter
-  policies/               baselines, oracle, planners
+  policies/baselines.jl   sight-every-N baselines, full-information heuristics
+  policies/planners.jl    POMCPOW, shared action generator and leaf value
+  policies/oracle.jl      DPW oracle on the fully observed problem
   metrics.jl              per-race statistics
+  evaluation.jl           condition grid, policy specs, threaded paired evaluation
 test/
-experiments/
-analysis/
+experiments/              tuning, budget measurement, main comparison
+analysis/                 demo animation and result plots (own environment)
+docs/                     specs
 sandbox/                  scratch work
 results/                  outputs (gitignored)
 ```
 
-2Each `src` file's header describes what it is responsible for.
+Each `src` file's header describes what it is responsible for.

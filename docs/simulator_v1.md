@@ -161,7 +161,7 @@ Swimmers react to each other at every boundary, not once per agent step.
 | v_k | field paces | N(1.3, 0.1²), clipped to [1.0, 1.7] | m/s |
 | τ₀ | cycle time (3 strokes) | 2.5 | s |
 | τκ | sight time cost | 1.0 | s |
-| δmax | max turn per cycle | 30° | rad |
+| δmax | max turn per cycle | 90° (was 30°: its ~6 m turning radius exceeded the 3 m finish radius, so swimmers could orbit the buoy) | rad |
 | ψ₀ error | initial aim error | N(0, 5°²) | rad |
 | σψ | heading noise | 1°/√s | rad/√s |
 | b | heading bias per swimmer | N(0, (0.15°/s)²) | rad/s |
