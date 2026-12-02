@@ -1,55 +1,115 @@
-# demo.jl — animate one race with the agent following the field's rule.
+# demo.jl — animate POMCPOW racing, with its belief, against the tuned baseline.
 #
 #   julia --project=analysis analysis/demo.jl [seed] [output.gif]
 #
-# Strong cross-current (0.3 m/s toward +y) so drift is visible. Left panel: the whole
-# course with everyone's trail. Right panel: a 30 m window following the agent, showing
-# swimmers as stick figures (hollow head = sighting), drafting pairs (green rings) and the
-# buoy (or an arrow pointing to it when it's out of view). The close-up uses coordinates
-# relative to the agent so its axes stay fixed from frame to frame.
+# The race is condition (0.3 m/s cross-current, slow agent at the field's 25th pace
+# percentile, 10 field swimmers) from the main comparison, replayed with the same seed and
+# random streams, so it is exactly the race in results/comparison.csv. The default seed 4
+# is a showcase rather than a typical race: POMCPOW drafts for a while and wins clearly.
+#
+# Left panel: the whole course. POMCPOW's agent (red) with its belief about its own
+#   position (red dots: particles), the field (blue), and the tuned sight-every-N baseline
+#   swimming the same race (gray, dashed, "ghost" at the same race time). Arrows: the true
+#   current (gray) and POMCPOW's believed current (red).
+# Right panel: a 30 m window following the agent: swimmers as stick figures (hollow head =
+#   sighting), drafting pairs (green rings), the belief particles relative to the true
+#   position, and the buoy (or an arrow to it).
 
 ENV["GKSwstype"] = "100"     # render off-screen: no GR window pops up
-using OpenWaterPOMDP, POMDPs, POMDPTools, Plots, Random, Printf
+using OpenWaterPOMDP, POMDPs, POMDPTools, ParticleFilters, CSV, DataFrames, Plots, Random, Printf
+const O = OpenWaterPOMDP
 
-const SEED = parse(Int, get(ARGS, 1, "10"))
+const SEED = parse(Int, get(ARGS, 1, "4"))
 const OUT = get(ARGS, 2, joinpath(@__DIR__, "..", "results", "demo.gif"))
+const COND = RaceCondition(0.3, 25, 10)
+const N_CLOUD = 150            # belief particles drawn per frame
 
-p = SwimParams(current_speed = (0.3, 0.3), current_dir = (π / 2, π / 2), current_random_side = false)
-m = SwimMDP(p)
-rng = MersenneTwister(SEED)
-s0 = rand(rng, initialstate(m))
-hist = simulate(HistoryRecorder(rng = rng), m, FieldRulePolicy(p), s0)
+p = condition_params(COND)
+best = CSV.read(joinpath(@__DIR__, "..", "results", "best_baselines.csv"), DataFrame)
+N_base = only(best[(best.current .== COND.current) .& (best.pace_pct .== COND.pace_pct) .&
+                   (best.K .== COND.K) .& (best.family .== "baseline"), :N])
 
-states = [s0; collect(state_hist(hist))[2:end]]
-acts = collect(action_hist(hist))
+# --- replay POMCPOW exactly as in the comparison, recording its belief -------------------
+spec = POMCPOWSpec(tree_queries = 300)
+m = SwimPOMDP(p)
+s0 = rand(O.job_rng(SEED, :init), initialstate(SwimMDP(p)))
+planner = pomcpow_planner(m; spec.tree_queries, spec.max_time, spec.max_depth, spec.c,
+                          spec.sight_prob, spec.follow_prob, spec.obs_bins,
+                          spec.k_observation, spec.alpha_observation, spec.final, spec.first_aim,
+                          spec.shaped, spec.rollout_steps, spec.turn_mode, spec.rollout_sight_every,
+                          rng = O.job_rng(SEED, :planner))
+up = belief_updater(m; n = spec.n_particles, rng = O.job_rng(SEED, :filter))
+b = initialize_belief(up, initial_belief(m, s0, spec.n_particles, O.job_rng(SEED, :belief)))
+sim_rng, vis_rng = O.job_rng(SEED, :sim), MersenneTwister(0)   # the visual draws don't touch the race
+
+cloud(b) = [(agent(q).x, agent(q).y) for q in (rand(vis_rng, b) for _ in 1:N_CLOUD)]
+function mean_current(b)
+    ws = weights(b); W = sum(ws)
+    return (sum(w * q.c[1] for (q, w) in zip(particles(b), ws)) / W,
+            sum(w * q.c[2] for (q, w) in zip(particles(b), ws)) / W)
+end
+
+states, acts, clouds, currents = [s0], SwimAction[], [cloud(b)], [mean_current(b)]
+let s = s0, b = b
+    while !isterminal(m, s)
+        a = action(planner, b)
+        s, o, r = @gen(:sp, :o, :r)(m, s, a, sim_rng)
+        b = update(up, b, a, o)
+        push!(states, s); push!(acts, a); push!(clouds, cloud(b)); push!(currents, mean_current(b))
+    end
+end
+
+# --- the baseline on the same race (ghost) -----------------------------------------------
+ghost = O.simulate_spec(BaselineSpec(N_base, false), p, s0, SEED)
+gt = [g.t for g in ghost.states]
+gx, gy = [agent(g).x for g in ghost.states], [agent(g).y for g in ghost.states]
+ghost_index(t) = something(findlast(<=(t), gt), 1)
+
 n, N = length(states), length(s0.swimmers)
 X = [states[k].swimmers[i].x for k in 1:n, i in 1:N]
 Y = [states[k].swimmers[i].y for k in 1:n, i in 1:N]
-
-sf = states[end]
-drafted = count(k -> following(agent(states[k])), 1:n)
-@printf("seed %d: agent %s at t = %.0f s, %d sights, following %.0f%% of steps\n", SEED,
-        agent(sf).finished ? "finished" : "timed out", sf.t, count(a -> a.sight, acts), 100drafted / n)
+t_pomcpow, t_ghost = states[end].t, ghost.states[end].t
+@printf("seed %d: POMCPOW %.1f s (%d sights, %.0f s drafting); baseline sight%d %.1f s\n", SEED,
+        t_pomcpow, count(a -> a.sight, acts),
+        sum(states[k+1].t - states[k].t for k in 1:n-1 if following(agent(states[k])); init = 0.0),
+        N_base, t_ghost)
 
 const AGENT_COLOR = :crimson
 const FIELD_COLOR = :steelblue
-ylo, yhi = extrema(Y)
+const GHOST_COLOR = :gray35
+ylo, yhi = extrema([Y[:]; gy])
 pad = 0.1 * max(yhi - ylo, 50)
 
-function course_panel(k)
-    plt = plot(xlims = (-30, p.L + 50), ylims = (ylo - pad, yhi + pad), legend = false,
-               xlabel = "x (m)", ylabel = "y (m)", title = "Course", grid = false)
-    for i in N:-1:1
-        plot!(plt, X[1:k, i], Y[1:k, i], color = i == AGENT ? AGENT_COLOR : FIELD_COLOR,
-              lw = i == AGENT ? 2.5 : 1, alpha = i == AGENT ? 1 : 0.5)
+function current_arrows!(plt, k)
+    scale = 0.35 * (yhi - ylo + 2pad)                       # length of a 1 m/s arrow
+    ox, oy = p.L - 420, yhi + pad * 0.6
+    for (c, col, lab, dy) in ((s0.c, :gray30, "true current", 0.0),
+                              (currents[k], AGENT_COLOR, "believed", -0.16 * (yhi - ylo + 2pad)))
+        # x is stretched ×4 so the arrow's direction reads correctly on the squashed y-axis
+        plot!(plt, [ox, ox + scale * c[1] * 4], [oy + dy, oy + dy + scale * c[2]], arrow = true, color = col, lw = 2)
+        annotate!(plt, ox + 110, oy + dy + 0.5 * scale * c[2], text(@sprintf("%s %.2f m/s", lab, hypot(c...)), 8, :left, col))
     end
+end
+
+function course_panel(k)
+    t = states[k].t
+    plt = plot(xlims = (-30, p.L + 50), ylims = (ylo - pad, yhi + pad), legend = false,
+               xlabel = "x (m)", ylabel = "y (m)", grid = false, titlefontsize = 10,
+               title = "POMCPOW (red) vs tuned sight-every-$N_base baseline (gray ghost)")
+    for i in N:-1:2
+        plot!(plt, X[1:k, i], Y[1:k, i], color = FIELD_COLOR, lw = 1, alpha = 0.35)
+    end
+    g = ghost_index(t)
+    plot!(plt, gx[1:g], gy[1:g], color = GHOST_COLOR, lw = 2, ls = :dash)
+    plot!(plt, X[1:k, AGENT], Y[1:k, AGENT], color = AGENT_COLOR, lw = 2.5)
+    scatter!(plt, first.(clouds[k]), last.(clouds[k]), color = AGENT_COLOR, ms = 1.5, msw = 0, alpha = 0.35)
     scatter!(plt, X[k, 2:end], Y[k, 2:end], color = FIELD_COLOR, ms = 3, msw = 0)
+    scatter!(plt, [gx[g]], [gy[g]], color = GHOST_COLOR, ms = 5, msw = 0)
     scatter!(plt, [X[k, AGENT]], [Y[k, AGENT]], color = AGENT_COLOR, ms = 5, msw = 0)
     scatter!(plt, [p.L], [0.0], color = :orange, ms = 9, marker = :circle)
-    c = s0.c / hypot(s0.c...) * 0.12 * (yhi - ylo + 2pad)   # current arrow, top-right corner
-    ox, oy = p.L - 150, yhi + pad / 2 - max(c[2], 0)
-    plot!(plt, [ox, ox + c[1]], [oy, oy + c[2]], arrow = true, color = :gray30, lw = 2)
-    annotate!(plt, ox + 15, oy + c[2] / 2, text(@sprintf("current %.2f m/s", hypot(s0.c...)), 8, :left, :gray30))
+    current_arrows!(plt, k)
+    k == n && annotate!(plt, 30, ylo - pad * 0.4,
+                        text(@sprintf("finish: POMCPOW %.0f s, baseline %.0f s", t_pomcpow, t_ghost), 9, :left, :black))
     return plt
 end
 
@@ -140,6 +200,9 @@ function closeup_panel(k)
     plt = plot(xlims = (-w, w), ylims = (-w, w), aspect_ratio = :equal, legend = false,
                grid = false, xticks = -15:5:15, yticks = -15:5:15,
                xlabel = "x from agent (m)", ylabel = "y from agent (m)")
+    cx, cy = first.(clouds[k]) .- ax, last.(clouds[k]) .- ay   # belief, relative to the truth
+    inside = (abs.(cx) .< w) .& (abs.(cy) .< w)
+    scatter!(plt, cx[inside], cy[inside], color = AGENT_COLOR, ms = 2, msw = 0, alpha = 0.35)
     lo = max(1, k - 15)
     for i in 1:N                                       # short trails
         plot!(plt, X[lo:k, i] .- ax, Y[lo:k, i] .- ay, color = i == AGENT ? AGENT_COLOR : FIELD_COLOR,
@@ -160,16 +223,18 @@ function closeup_panel(k)
                       phase = 2π * s.t / p.τ0 + i, lw = i == AGENT ? 2.5 : 1.8)
     end
     a = agent(s)
-    status = following(a) ? "drafting #$(a.leader)" : "solo"
+    status = following(a) ? "drafting" : "solo"
     k > 1 && acts[k-1].sight && (status *= ", sighted")
-    title!(plt, @sprintf("t = %.0f s   %.0f m to go   %s", s.t, dist_to_buoy(p, a.x, a.y), status),
-           titlefontsize = 11, titlelocation = :left)
+    out = sum(hypot(x, y) > w for (x, y) in zip(cx, cy))
+    title!(plt, @sprintf("t = %.0f s   %.0f m to go   %s%s", s.t, dist_to_buoy(p, a.x, a.y), status,
+                         out > 0 ? @sprintf("   (%d%% of belief off-screen)", round(Int, 100out / N_CLOUD)) : ""),
+           titlefontsize = 10, titlelocation = :left)
     return plt
 end
 
 anim = @animate for k in 1:n
     plot(course_panel(k), closeup_panel(k), layout = grid(1, 2, widths = [0.6, 0.4]),
-         size = (1300, 560), left_margin = 4Plots.mm, bottom_margin = 4Plots.mm)
+         size = (1300, 580), left_margin = 4Plots.mm, bottom_margin = 4Plots.mm)
 end
 mkpath(dirname(OUT))
 gif(anim, OUT, fps = 20)
