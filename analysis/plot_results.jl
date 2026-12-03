@@ -2,55 +2,53 @@
 #
 #   julia --project=analysis analysis/plot_results.jl [results/comparison.csv]
 #
-# Writes to results/:
-#   finish_times.png  mean finish time (± s.e.) vs current, one panel per (K, pace)
-#   gaps.png          POMCPOW's gain over the best baseline, and the value of
-#                     information (POMCPOW − oracle), vs current
-#   behavior.png      sights per minute and fraction of time drafting, by policy
+# Writes to docs/figures/ (PDF + 300 dpi PNG, styled by analysis/style.jl):
+#   finish_times  mean finish time (± s.e. over seeds) vs current, one panel per
+#                 (field size K, agent pace); full text width
+#   gaps          POMCPOW's gain over the better tuned baseline (top row) and the value of
+#                 information, POMCPOW − oracle (bottom row), vs current; one column per K,
+#                 one line per agent pace; full text width
+#   behavior      sights per minute vs current, and the share of the race spent drafting
+#                 vs agent pace (races with a field only); full text width
+#
+# Points of a panel are dodged sideways a little so the error bars don't overlap; the
+# conditions are at currents 0, 0.15 and 0.3 m/s.
 
-ENV["GKSwstype"] = "100"     # render off-screen: no GR window pops up
-using CSV, DataFrames, Statistics, Plots
+include(joinpath(@__DIR__, "style.jl"))
+using CSV, DataFrames, Statistics
 
 const IN = get(ARGS, 1, joinpath(@__DIR__, "..", "results", "comparison.csv"))
-const OUT = dirname(IN)
 df = CSV.read(IN, DataFrame)
-
-const ORDER = ["baseline", "baseline_draft", "certainty_equivalent", "pomcpow", "oracle", "compensating"]
-const NAMES = Dict("baseline" => "sight every N", "baseline_draft" => "sight every N + draft",
-                   "certainty_equivalent" => "certainty-equivalent",
-                   "pomcpow" => "POMCPOW", "oracle" => "oracle (DPW)",
-                   "compensating" => "compensating aim")
-const COLORS = Dict("baseline" => :gray50, "baseline_draft" => :gray25,
-                    "certainty_equivalent" => :seagreen, "pomcpow" => :crimson,
-                    "oracle" => :steelblue, "compensating" => :darkorange)
 se(x) = std(x) / sqrt(length(x))
+dodge(j, n; w = 0.006) = (j - (n + 1) / 2) * w      # sideways offset of series j of n (m/s)
 
 s = combine(groupby(df, [:current, :pace_pct, :K, :family]),
             :time => mean => :t, :time => se => :t_se,
             [:sights, :time] => ((n, t) -> mean(60 .* n ./ t)) => :sights_per_min,
             [:draft_time, :time] => ((d, t) -> mean(d ./ t)) => :draft_frac)
-Ks, paces = sort(unique(s.K)), sort(unique(s.pace_pct))
+Ks, paces, currents = sort(unique(s.K)), sort(unique(s.pace_pct)), sort(unique(s.current))
+pace_label(q) = "$(q)th-percentile pace"
+const CURRENT_LABEL = "Current speed (m/s)"
+xaxis_current = (xticks = currents, xlims = (minimum(currents) - 0.03, maximum(currents) + 0.03))
 
-# 1. finish times
-panels = map(Iterators.product(paces, Ks)) do (q, K)
-    plt = plot(title = "K = $K, pace p$q", xlabel = "current (m/s)", ylabel = "finish time (s)",
-               legend = false, titlefontsize = 9, guidefontsize = 8)
-    for f in ORDER
+# --- 1. finish times -------------------------------------------------------------------
+panels = Plots.Plot[]
+for (r, K) in enumerate(Ks), (c, q) in enumerate(paces)
+    plt = plot(; title = "K = $K, $(pace_label(q))", legend = false, xaxis_current...,
+               xlabel = r == length(Ks) ? CURRENT_LABEL : "", ylabel = c == 1 ? "Finish time (s)" : "",
+               xformatter = r == length(Ks) ? :auto : (_ -> ""))
+    for (j, f) in enumerate(ORDER)
         g = sort(s[(s.K .== K) .& (s.pace_pct .== q) .& (s.family .== f), :], :current)
         nrow(g) == 0 && continue
-        plot!(plt, g.current, g.t, yerror = g.t_se, label = NAMES[f], color = COLORS[f],
-              marker = :circle, ms = 3, lw = 2)
+        errorline!(plt, g.current .+ dodge(j, length(ORDER)), g.t, g.t_se; policy_style(f)...)
     end
-    plt
+    push!(panels, plt)
 end
-legend_panel = plot(framestyle = :none, legend = :left, legendfontsize = 9)
-for f in ORDER
-    plot!(legend_panel, [NaN], [NaN], label = NAMES[f], color = COLORS[f], lw = 2)
-end
-savefig(plot(vec(panels)..., legend_panel, layout = (length(Ks) + 1 > 3 ? 4 : 3, 3),
-             size = (1100, 1100)), joinpath(OUT, "finish_times.png"))
+fig = plot(legend_panel(columns = 3), plot(panels..., layout = (length(Ks), length(paces))),
+           layout = grid(2, 1, heights = [0.06, 0.94]), size = figsize(COL2, 390))
+save_figure(fig, "finish_times")
 
-# 2. gaps per condition (paired by seed)
+# --- 2. gain over the better baseline, and value of information (paired by seed) -------
 # The better baseline is chosen per condition (by mean time), not per seed: taking the
 # per-seed minimum would credit the baselines with whichever got lucky on each race.
 w = unstack(df, [:current, :pace_pct, :K, :seed], :family, :time)
@@ -62,29 +60,60 @@ w.gain = w.best_baseline .- w.pomcpow
 w.voi = w.pomcpow .- w.oracle
 g = combine(groupby(w, [:current, :pace_pct, :K]), :gain => mean => :gain, :gain => se => :gain_se,
             :voi => mean => :voi, :voi => se => :voi_se)
-p1 = plot(title = "POMCPOW gain over best baseline", xlabel = "current (m/s)", ylabel = "seconds faster")
-p2 = plot(title = "value of information (POMCPOW − oracle)", xlabel = "current (m/s)", ylabel = "seconds")
-for K in Ks, q in paces
-    h = sort(g[(g.K .== K) .& (g.pace_pct .== q), :], :current)
-    plot!(p1, h.current, h.gain, yerror = h.gain_se, label = "K=$K p$q", marker = :circle, ms = 3)
-    plot!(p2, h.current, h.voi, yerror = h.voi_se, label = "K=$K p$q", marker = :circle, ms = 3)
+for (col, what) in ((:gain, "gain"), (:voi, "value of information"))   # the numbers quoted in docs §7
+    m = sort(combine(groupby(w, :current), col => mean => :m), :current)
+    println(rpad(what * " by current:", 34), join([@sprintf("%.2f m/s %+.1f s", r.current, r.m) for r in eachrow(m)], ", "))
 end
-hline!(p1, [0], color = :black, ls = :dash, label = "")
-savefig(plot(p1, p2, layout = (1, 2), size = (1200, 480), legendfontsize = 6,
-             titlefontsize = 10, left_margin = 4Plots.mm, bottom_margin = 4Plots.mm),
-        joinpath(OUT, "gaps.png"))
 
-# 3. behavior
-b = combine(groupby(s, [:current, :family]), :sights_per_min => mean => :spm)
-d = combine(groupby(s, [:pace_pct, :family]), :draft_frac => mean => :df)
-p3 = plot(title = "sights per minute", xlabel = "current (m/s)", legend = :topleft)
-p4 = plot(title = "fraction of race drafting", xlabel = "agent pace percentile", legend = :topright)
-for f in ORDER
-    h = sort(b[b.family .== f, :], :current)
-    plot!(p3, h.current, h.spm, label = NAMES[f], color = COLORS[f], marker = :circle, lw = 2)
-    h = sort(d[d.family .== f, :], :pace_pct)
-    plot!(p4, h.pace_pct, h.df, label = NAMES[f], color = COLORS[f], marker = :circle, lw = 2)
+const PACE_COLORS = [colorant"#6BAED6", colorant"#2171B5", colorant"#08306B"]   # light → dark, ordinal
+const PACE_MARKERS = [:circle, :rect, :utriangle]
+pace_style(i) = (color = PACE_COLORS[i], marker = PACE_MARKERS[i], msc = PACE_COLORS[i], msw = MSW,
+                 ms = MS, lw = LW, label = pace_label(paces[i]))
+rows = Plots.Plot[]
+for (r, (col, secol, ylab)) in enumerate(((:gain, :gain_se, "Gain over baseline (s)"),
+                                          (:voi, :voi_se, "Value of information (s)")))
+    for (c, K) in enumerate(Ks)
+        plt = plot(; title = panel_title(3(r - 1) + c, "K = $K"), legend = false, xaxis_current...,
+                   xlabel = r == 2 ? CURRENT_LABEL : "", ylabel = c == 1 ? ylab : "",
+                   yformatter = c == 1 ? :auto : (_ -> ""))
+        r == 1 && hline!(plt, [0]; color = :gray70, lw = lw(0.5), ls = :solid, label = "")
+        for (i, q) in enumerate(paces)
+            h = sort(g[(g.K .== K) .& (g.pace_pct .== q), :], :current)
+            errorline!(plt, h.current .+ dodge(i, length(paces)), h[!, col], h[!, secol]; pace_style(i)...)
+        end
+        push!(rows, plt)
+    end
 end
-savefig(plot(p3, p4, layout = (1, 2), size = (1100, 450), legendfontsize = 7,
-             left_margin = 4Plots.mm, bottom_margin = 4Plots.mm), joinpath(OUT, "behavior.png"))
-println("wrote finish_times.png, gaps.png, behavior.png to ", OUT)
+leg = plot(; framestyle = :none, legend = :top, legend_columns = length(paces))
+for i in eachindex(paces)
+    plot!(leg, [NaN], [NaN]; pace_style(i)...)
+end
+fig = plot(leg, plot(rows..., layout = (2, length(Ks)), link = :y),
+           layout = grid(2, 1, heights = [0.05, 0.95]), size = figsize(COL2, 320))
+save_figure(fig, "gaps")
+
+# --- 3. behaviour ----------------------------------------------------------------------
+# Sights: the oracle and compensating aim know the state and never sight, so they are left
+# out. Drafting: only the policies that can draft, over races with a field (K > 0); the
+# others never draft.
+SIGHTERS = ["baseline", "baseline_draft", "certainty_equivalent", "pomcpow"]
+DRAFTERS = ["baseline_draft", "pomcpow", "oracle"]
+b = combine(groupby(s, [:current, :family]), :sights_per_min => mean => :spm)
+d = combine(groupby(s[s.K .> 0, :], [:pace_pct, :family]), :draft_frac => mean => :df)
+p3 = plot(; title = panel_title(1), legend = false, xaxis_current..., xlabel = CURRENT_LABEL,
+          ylabel = "Sights per minute", ylims = (0, 1.08 * maximum(b.spm)), left_margin = 2Plots.mm,
+          bottom_margin = 3Plots.mm)
+for (j, f) in enumerate(SIGHTERS)
+    h = sort(b[b.family .== f, :], :current)
+    plot!(p3, h.current .+ dodge(j, length(SIGHTERS)), h.spm; policy_style(f)...)
+end
+p4 = plot(; title = panel_title(2), legend = false, xlabel = "Agent pace (percentile of the field)",
+          ylabel = "Time drafting (% of race)", xticks = paces, xlims = (paces[1] - 8, paces[end] + 8),
+          ylims = (0, 108 * maximum(d.df)), left_margin = 4Plots.mm, bottom_margin = 3Plots.mm)
+for f in DRAFTERS
+    h = sort(d[d.family .== f, :], :pace_pct)
+    plot!(p4, h.pace_pct, 100 .* h.df; policy_style(f)...)
+end
+fig = plot(legend_panel(ORDER[1:5]; columns = 5), plot(p3, p4, layout = (1, 2)),
+           layout = grid(2, 1, heights = [0.09, 0.91]), size = figsize(COL2, 210))
+save_figure(fig, "behavior")

@@ -159,7 +159,7 @@ POMCPOW and the DPW oracle share the action generator. Their leaf values follow 
 - **Seeds** [decided]: 20 per condition, paired across policies. Each seed fixes the initial race state and the simulation random stream. Tuning uses seeds 1001–1020.
 - **Policies:** the two tuned baselines, the certainty-equivalent policy (on the never-draft baseline's sight schedule), POMCPOW, the oracle at the same budget, and the compensating heuristic.
 - **Metrics:** finish time (= −total reward, including any time-cap penalty), finished or not, distance swum, number of sights, time drafting, largest offline distance, and planning time per decision.
-- **Outputs:** `results/comparison.csv`. Plots come from `analysis/plot_results.jl` and `analysis/compare_policies.jl`.
+- **Outputs:** `results/comparison.csv`. Figures come from `analysis/plot_results.jl` and `analysis/compare_policies.jl`, and are written to `docs/figures/`.
 - **Partial reruns:** `run_comparison.jl … redo=family,...` drops those policy families from the checkpoint (backing it up) so only they rerun.
 - **Resumable runs:** each finished race is appended to `results/comparison_q<queries>_checkpoint.csv`, and a rerun skips races already there. Races are recorded with `run_trace` (states, actions, rewards only). Recording full POMDPTools histories stored the 1000-particle belief at every step, about 0.6 GB per race, and throttled the threads.
 
@@ -170,7 +170,10 @@ POMCPOW and the DPW oracle share the action generator. Their leaf values follow 
 - POMCPOW, the certainty-equivalent policy and the oracle were rerun on 2026-12-03 with the fixes in §8: 1620 races, 2.0 h on 10 threads.
 - Every race finished.
 - Data: `results/comparison.csv`.
-- Figures: `analysis/plot_results.jl` (`finish_times.png`, `gaps.png`, `behavior.png`), `analysis/compare_policies.jl` (`policy_comparison.png`) and `analysis/demo.jl` (`demo.gif`).
+- Figures, in `docs/figures/` as PDF and PNG:
+  - from `analysis/plot_results.jl`: [`finish_times`](figures/finish_times.png), [`gaps`](figures/gaps.png) and [`behavior`](figures/behavior.png);
+  - from `analysis/compare_policies.jl`: [`policy_paths`](figures/policy_paths.png) and [`policy_seeds`](figures/policy_seeds.png);
+  - from `analysis/demo.jl`: [`demo.gif`](figures/demo.gif).
 
 Seconds faster than the better of the two tuned baselines (chosen per condition by mean), paired by seed, mean ± s.e.:
 

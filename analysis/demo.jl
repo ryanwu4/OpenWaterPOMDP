@@ -8,12 +8,12 @@
 # is a showcase rather than a typical race: POMCPOW wins clearly (1108 s against the
 # baseline's 1189 s in the v4 comparison), with 29 sights and only a brief draft.
 #
-# Left panel: the whole course. POMCPOW's agent (red) with its belief about its own
-#   position (red dots: particles), the field (blue), and the tuned sight-every-N baseline
-#   swimming the same race (gray, dashed, "ghost" at the same race time). Arrows: the true
-#   current (gray) and POMCPOW's believed current (red).
+# Left panel: the whole course. POMCPOW's agent (vermillion) with its belief about its own
+#   position (vermillion dots: particles), the field (sky blue), and the tuned
+#   sight-every-N baseline swimming the same race (grey, dashed, "ghost" at the same race
+#   time). Arrows: the true current (grey) and POMCPOW's believed current (vermillion).
 # Right panel: a 30 m window following the agent: swimmers as stick figures (hollow head =
-#   sighting), drafting pairs (green rings), the belief particles relative to the true
+#   sighting), drafting pairs (bluish-green rings), the belief particles relative to the true
 #   position, and the buoy (or an arrow to it).
 
 ENV["GKSwstype"] = "100"     # render off-screen: no GR window pops up
@@ -21,7 +21,7 @@ using OpenWaterPOMDP, POMDPs, POMDPTools, ParticleFilters, CSV, DataFrames, Plot
 const O = OpenWaterPOMDP
 
 const SEED = parse(Int, get(ARGS, 1, "4"))
-const OUT = get(ARGS, 2, joinpath(@__DIR__, "..", "results", "demo.gif"))
+const OUT = get(ARGS, 2, joinpath(@__DIR__, "..", "docs", "figures", "demo.gif"))
 const COND = RaceCondition(0.3, 25, 10)
 const N_CLOUD = 150            # belief particles drawn per frame
 
@@ -75,9 +75,13 @@ t_pomcpow, t_ghost = states[end].t, ghost.states[end].t
         sum(states[k+1].t - states[k].t for k in 1:n-1 if following(agent(states[k])); init = 0.0),
         N_base, t_ghost)
 
-const AGENT_COLOR = :crimson
-const FIELD_COLOR = :steelblue
-const GHOST_COLOR = :gray35
+# colours match the figures (analysis/style.jl, Okabe–Ito): POMCPOW vermillion, the
+# baseline grey, the buoy yellow; the field sky blue and drafting rings bluish green
+const AGENT_COLOR = colorant"#D55E00"
+const FIELD_COLOR = colorant"#56B4E9"
+const GHOST_COLOR = colorant"#8C8C8C"
+const BUOY_COLOR = colorant"#F0E442"
+const DRAFT_COLOR = colorant"#009E73"
 ylo, yhi = extrema([Y[:]; gy])
 pad = 0.1 * max(yhi - ylo, 50)
 
@@ -96,7 +100,7 @@ function course_panel(k)
     t = states[k].t
     plt = plot(xlims = (-30, p.L + 50), ylims = (ylo - pad, yhi + pad), legend = false,
                xlabel = "x (m)", ylabel = "y (m)", grid = false, titlefontsize = 10,
-               title = "POMCPOW (red) vs tuned sight-every-$N_base baseline (gray ghost)")
+               title = "POMCPOW (vermillion) vs tuned sight-every-$N_base baseline (grey ghost)")
     for i in N:-1:2
         plot!(plt, X[1:k, i], Y[1:k, i], color = FIELD_COLOR, lw = 1, alpha = 0.35)
     end
@@ -107,7 +111,7 @@ function course_panel(k)
     scatter!(plt, X[k, 2:end], Y[k, 2:end], color = FIELD_COLOR, ms = 3, msw = 0)
     scatter!(plt, [gx[g]], [gy[g]], color = GHOST_COLOR, ms = 5, msw = 0)
     scatter!(plt, [X[k, AGENT]], [Y[k, AGENT]], color = AGENT_COLOR, ms = 5, msw = 0)
-    scatter!(plt, [p.L], [0.0], color = :orange, ms = 9, marker = :circle)
+    scatter!(plt, [p.L], [0.0], color = BUOY_COLOR, msc = :black, ms = 9, marker = :circle)
     current_arrows!(plt, k)
     k == n && annotate!(plt, 30, ylo - pad * 0.4,
                         text(@sprintf("finish: POMCPOW %.0f s, baseline %.0f s", t_pomcpow, t_ghost), 9, :left, :black))
@@ -173,7 +177,7 @@ end
 
 function ring!(plt, x, y, r)
     θ = range(0, 2π, length = 32)
-    plot!(plt, x .+ r .* cos.(θ), y .+ r .* sin.(θ), color = :green3, lw = 2.5)
+    plot!(plt, x .+ r .* cos.(θ), y .+ r .* sin.(θ), color = DRAFT_COLOR, lw = 2.5)
 end
 
 """Buoy in the close-up: drawn to scale when in view, otherwise an arrow at the edge."""
@@ -181,16 +185,16 @@ function buoy_marker!(plt, bx, by, w)
     if max(abs(bx), abs(by)) < w
         θ = range(0, 2π, length = 32)
         r = p.finish_radius
-        plot!(plt, Shape(bx .+ r .* cos.(θ), by .+ r .* sin.(θ)), color = :orange,
-              linecolor = :darkorange3, fillalpha = 0.35, lw = 2)
-        scatter!(plt, [bx], [by], color = :orange, msc = :darkorange3, ms = 8)
+        plot!(plt, Shape(bx .+ r .* cos.(θ), by .+ r .* sin.(θ)), color = BUOY_COLOR,
+              linecolor = :black, fillalpha = 0.35, lw = 2)
+        scatter!(plt, [bx], [by], color = BUOY_COLOR, msc = :black, ms = 8)
     else
         d = (bx, by) ./ hypot(bx, by)
         e = d .* (0.88w / max(abs(d[1]), abs(d[2])))   # point on the edge of the view
         plot!(plt, [e[1] - 3d[1], e[1]], [e[2] - 3d[2], e[2]], arrow = arrow(:closed, :head, 1.2, 1.2),
-              color = :darkorange2, lw = 3)
+              color = :black, lw = 3)
         annotate!(plt, e[1] - 5.5d[1], e[2] - 5.5d[2],
-                  text(@sprintf("buoy %.0f m", hypot(bx, by)), 8, :darkorange3))
+                  text(@sprintf("buoy %.0f m", hypot(bx, by)), 8, :black))
     end
 end
 
