@@ -93,6 +93,73 @@ end
     @test OpenWaterPOMDP.propose(g, st(solo, fast), 1) == SwimAction(false, 0.0, false)   # hold course
 end
 
+@testset "base policy's sight schedule (derived from the noise model)" begin
+    p = SwimParams()
+    OW = OpenWaterPOMDP
+    # far from the buoy: sight less often the better the drift is known
+    n_known, t_leg = OW.sight_plan(p, 1.3, deg2rad(0.01), 0.0)
+    n_prior, _ = OW.sight_plan(p, 1.3, p.σ_bias, 0.0)
+    @test n_known > n_prior > 1
+    # the last leg ends inside the finish radius with 95% probability
+    @test sqrt(OW.lateral_var(p, 1.3, deg2rad(0.01), 0.0, t_leg)) ≈ p.finish_radius / 1.96 rtol = 1e-6
+    # the interval shrinks toward the buoy and never exceeds n_far; inside the last leg
+    # the next look is a miss check, after the latest plausible arrival
+    est = RootEstimates(p)
+    n = [OW.next_sight(p, est, r, 1.3, 1.3) for r in (1500.0, 400.0, 100.0, 40.0)]
+    @test all(1 .<= n .<= est.n_far) && issorted(n; rev = true) && n[1] > n[end]
+    r̂ = 0.8 * 1.3 * est.t_leg
+    @test OW.next_sight(p, est, r̂, 1.3, 1.3) * 1.3 * p.τ0 >= r̂ * exp(1.96 * p.σ_range)
+    # whole solo races: the base policy always reaches the buoy and never circles it (a
+    # fixed 15-cycle interval missed the 3 m radius and circled, up to +2400 s)
+    for cur in (0.0, 0.3), seed in 1:10
+        pc = condition_params(RaceCondition(cur, 25, 0))
+        s = rand(OW.job_rng(seed, :init), initialstate(SwimMDP(pc)))
+        a = agent(s)
+        e = RootEstimates(pc)
+        e.Δ, e.b̄, e.ĉ = OW.wrap(OW.compensating_heading(pc, s) - bearing_to_buoy(pc, a.x, a.y)), a.b, s.c
+        R, sT = OW.base_policy_rollout(pc, e, s, MersenneTwister(seed); steps = 10^5)
+        @test OW.isterminal_state(pc, sT) && -R < OW.solo_time(pc, a.x, a.y, a.v, s.c, s.c, e.n_far) + 120
+    end
+end
+
+@testset "leaf rollout: stops at the first re-aim; the tail is the base policy's remaining time" begin
+    OW = OpenWaterPOMDP
+    pc = condition_params(RaceCondition(0.0, 25, 0))
+    function learned(p, s, rng)   # estimates as after the drift and current are learned; the truth scatters about them
+        e = RootEstimates(p); a = agent(s)
+        e.σb, e.σc = deg2rad(0.03), 0.03
+        e.b̄ = a.b - e.σb * randn(rng)
+        e.ĉ = s.c - e.σc * SVector(randn(rng), randn(rng))
+        e.Δ = OW.wrap(first(compensating_aim(p, a.x, a.y, a.v, e.ĉ)) - bearing_to_buoy(p, a.x, a.y))
+        e.n_far, e.t_leg = OW.sight_plan(p, a.v, e.σb, e.σc)
+        return e
+    end
+    s = rand(MersenneTwister(3), initialstate(SwimMDP(pc)))
+    e = learned(pc, s, MersenneTwister(4))
+    # a sighted leaf re-aims on its first cycle and stops; otherwise it swims to its next
+    # sight, re-aims on the cycle after, and stops
+    _, s1 = OW.base_policy_rollout(pc, e, s, MersenneTwister(5); bearing = 0.01, next = 7, steps = 100, stop_at_reaim = true)
+    @test s1.t - s.t ≈ pc.τ0
+    _, s4 = OW.base_policy_rollout(pc, e, s, MersenneTwister(5); next = 3, steps = 100, stop_at_reaim = true)
+    @test s4.t - s.t ≈ 4pc.τ0 + pc.τκ
+    # from a fresh sight, the closed-form tail is the base policy's mean remaining time
+    # (it was ~25 s short before it counted the schedule's losses)
+    for cur in (0.0, 0.3), d in (1450.0, 200.0)
+        p = condition_params(RaceCondition(cur, 25, 0))
+        err = map(1:200) do k
+            rng = MersenneTwister(k)
+            s0 = rand(rng, initialstate(SwimMDP(p)))
+            s0 = SwimState(s0.t, s0.c, OW.setindex(s0.swimmers, OW.setproperties(agent(s0), (x = p.L - d, y = 0.0)), 1))
+            e0 = learned(p, s0, rng)
+            a = agent(s0); _, u = compensating_aim(p, a.x, a.y, a.v, e0.ĉ)
+            b = rand(rng, SwimObsDist(p, SwimAction(true, 0.0, false), s0)).bearing
+            R, _ = OW.base_policy_rollout(p, e0, s0, rng; bearing = b, next = OW.next_sight(p, e0, d, a.v, u), steps = 10^5)
+            -R - OW.remaining_time_estimate(p, s0, e0)
+        end
+        @test abs(mean(err)) < 6.0   # 3000-race means: within 3 s (0.25%) everywhere
+    end
+end
+
 @testset "planner-only observation bins" begin
     p = SwimParams()
     Δb, Δr, Δo = deg2rad(10.0), 0.2, 10.0

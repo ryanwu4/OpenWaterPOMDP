@@ -11,12 +11,15 @@
 #     belief (naive re-aim or current-compensating aim), "hold course" as the second
 #     proposal, "follow" proposed in proportion to the chance a leader is in reach, and
 #     "stay on the feet" proposed first when the belief is mostly following
-#   - SwimLeafValue (estimate_value): a short rollout of a sight-every-3, re-aim baseline
-#     that keeps an existing draft, then a closed-form estimate for the rest of the race:
-#     the better of staying on the leader's feet and swimming solo. For POMCPOW the
-#     rollout acts only on simulated noisy sights and the solo tail doesn't know the
-#     current; for the oracle both use the true state. Each planner's leaves then value
-#     only the information that planner will actually have.
+#   - SwimLeafValue (estimate_value): a short rollout of the planner's base policy, which
+#     keeps an existing draft and otherwise swims solo the way the planner itself would,
+#     then a closed-form estimate of the same policy for the rest of the race. For POMCPOW
+#     the base policy acts only on simulated noisy sights and the root belief's estimates;
+#     for the oracle it uses the true state. Each planner's leaves then value only the
+#     information that planner will actually have, and staying on the feet is compared
+#     with competent solo swimming rather than a deliberately weak one.
+#   - SwimPlanner: POMCPOW plus the root estimates (`RootEstimates`) it sets from the real
+#     belief before each search, for the generator, the leaf and the shaping potential.
 
 """
     SwimActionGenerator(p, rng; sight_prob = 0.3, follow_prob = 0.7, σ_turn = 10°, n_samples = 20)
@@ -41,7 +44,7 @@ draws at inner nodes, the state itself in the MDP.
     n_samples::Int = 20
     first_aim::Symbol = :compensating   # the sensible action's aim: :compensating or :naive
     turn_mode::Symbol = :search         # :search, :ce or :observed (see `propose`)
-    root_cache::Base.RefValue{Tuple{UInt,Float64,Float64}} = Ref((UInt(0), 0.0, 0.0))   # see `root_estimates`
+    est::RootEstimates = RootEstimates(p)  # the root belief's estimates (`set_estimates!`)
 end
 SwimActionGenerator(p::SwimParams, rng::AbstractRNG; kw...) = SwimActionGenerator(; p = p, rng = rng, kw...)
 
@@ -73,19 +76,30 @@ weighted_states(::SwimActionGenerator, s::SwimState) = ((s, 1.0),)
 weighted_states(::SwimActionGenerator, b::AbstractParticleBelief) = zip(particles(b), weights(b))
 weighted_states(g::SwimActionGenerator, b) = ((rand(g.rng, b), 1.0) for _ in 1:g.n_samples)
 
-# What the real belief (POMCPOW's root) says, for steering inside the tree without
-# looking at the node's particles: the current-compensation angle (compensating minus
-# naive correction) and the agent's expected heading bias (rad/s). Cached per root
-# belief, since every node of one search needs them.
-function root_estimates(g::SwimActionGenerator, root)
-    key = objectid(root)
-    c = g.root_cache[]
-    c[1] == key && return c[2], c[3]
-    naive, comp, _, _ = mean_corrections(g, root)
-    ws = weights(root)
-    b̄ = sum(w * agent(s).b for (s, w) in zip(particles(root), ws)) / sum(ws)
-    g.root_cache[] = (key, wrap(comp - naive), b̄)
-    return wrap(comp - naive), b̄
+"""
+    set_estimates!(g, b)
+
+Set the generator's `RootEstimates` (shared with the leaf value and the shaping
+potential) from the real belief `b`: the current-compensation angle (compensating minus
+naive correction, averaged over the particles), the mean and spread of the agent's
+heading drift and of the current, and the base policy's sight schedule that follows
+from them (`sight_plan`). `SwimPlanner` calls it once per decision, before the search.
+"""
+function set_estimates!(g::SwimActionGenerator, b)
+    naive, comp, _, _ = mean_corrections(g, b)
+    W = 0.0; b̄ = 0.0; ĉ = SVector(0.0, 0.0); v = 0.0
+    for (s, w) in weighted_states(g, b)
+        W += w; b̄ += w * agent(s).b; ĉ += w * s.c; v += w * agent(s).v
+    end
+    b̄, ĉ, v = b̄ / W, ĉ / W, v / W
+    vb = vc = 0.0
+    for (s, w) in weighted_states(g, b)
+        vb += w * (agent(s).b - b̄)^2; vc += w * sum(abs2, s.c - ĉ)
+    end
+    est = g.est
+    est.Δ, est.b̄, est.ĉ, est.σb, est.σc = wrap(comp - naive), b̄, ĉ, sqrt(vb / W), sqrt(vc / W)
+    est.n_far, est.t_leg = sight_plan(g.p, v, est.σb, est.σc)
+    return est
 end
 
 """
@@ -102,8 +116,15 @@ The `child`-th action proposal at a node with belief (or state) `b`. Turn modes:
   sight, re-aim by that node's observed bearing plus the root's compensation angle;
   below a cycle without a sight, counter the drift the root belief predicts from the
   agent's heading bias (−b̄·τ0), as the belief-based policy effectively does every
-  cycle. Draft choices use the observed flags. In the fully observed MDP (oracle), the
-  compensating aim from the true state.
+  cycle. Draft choices use the observed flags. When the action follows and the agent
+  believes it is on the feet (root: most of the belief; below: the observed flag), the
+  turn is 0: on the feet the leader sets the heading and a turn changes nothing, so the
+  two are the same action to the belief, but if the belief is wrong and the draft has
+  already ended, 0 holds course where any other turn would steer the free swimmer off
+  line. In the fully observed MDP (oracle): the
+  compensating aim from the true state, and only (follow / don't) is searched, never a
+  sight, which can only cost time when the state is known. Proposing sights there let
+  value noise pick them 15–29 times per race.
 """
 function propose(g::SwimActionGenerator, b, child::Int, node = nothing)
     p, rng = g.p, g.rng
@@ -111,14 +132,19 @@ function propose(g::SwimActionGenerator, b, child::Int, node = nothing)
         pairs(stay) = ((false, stay), (true, stay), (false, !stay), (true, !stay))
         if node isa POMCPOW.POWTreeObsNode && node.node != 1
             o = node.tree.o_labels[node.node]
-            Δ, b̄ = root_estimates(g, node.tree.root_belief)
-            turn = o.sighted ? wrap(o.bearing + Δ) : -b̄ * p.τ0
-            stay = o.following || o.in_reach
-        else                                          # root belief, or a true state (oracle)
+            turn = o.sighted ? wrap(o.bearing + g.est.Δ) : -g.est.b̄ * p.τ0
+            stay, on_feet = o.following || o.in_reach, o.following
+        elseif b isa SwimState                        # fully observed (oracle): sighting can't help
             _, comp, reach, feet = mean_corrections(g, b)
-            turn, stay = comp, feet > 0.5 || reach > 0.5
+            stay = feet > 0.5 || reach > 0.5
+            follow = isodd(child) ? !stay : stay
+            return SwimAction(false, deg2rad(round(rad2deg(clamp_turn(p, comp)))), follow)
+        else                                          # POMCPOW's root belief
+            _, comp, reach, feet = mean_corrections(g, b)
+            turn, stay, on_feet = comp, feet > 0.5 || reach > 0.5, feet > 0.5
         end
         sight, follow = pairs(stay)[mod(child, 4)+1]
+        follow && on_feet && (turn = 0.0)
         return SwimAction(sight, deg2rad(round(rad2deg(clamp_turn(p, turn)))), follow)
     end
     naive, comp, reach, feet = mean_corrections(g, b)
@@ -149,71 +175,132 @@ MCTS.next_action(g::SwimActionGenerator, m::SwimProblem, b, node) =
     propose(g, b, MCTS.n_children(node), node)
 
 """
-    SwimLeafValue(p, rng; rollout_steps = 100, sight_every = 3)
+    SwimLeafValue(p, rng; rollout_steps = 100, est = RootEstimates(p))
 
-Value of a leaf state: total reward of a short rollout of a sight-every-`sight_every`
-re-aim policy, plus a closed-form estimate for the rest of the race.
+Value of a leaf state: the reward of a rollout of the planner's base policy, plus a
+closed-form estimate of the same policy's remaining time from where the rollout stops.
 
-Drafting: the rollout keeps an existing draft (asks to follow while following, doesn't
-sight or turn on the feet, and sights on the cycle after the draft ends), but never
-starts one, since "follow" from solo would grab any swimmer in reach, slower ones
-included. The tail is the better of `time_to_go_draft` (stay on the leader's feet) and
-swimming solo, since the agent can always leave the draft.
+The base policy keeps an existing draft (asks to follow, doesn't sight or turn on the
+feet, and sights on the cycle after the draft ends) but never starts one, since "follow"
+from solo would grab any swimmer in reach, slower ones included. Off the feet it swims
+the way the planner itself would. That matters for drafting decisions: staying on the
+feet takes no skill, so if solo swimming in the rollout is clumsier than the planner's
+own, every draft looks better than it is. A rollout that sighted every 3 cycles and
+aimed straight at the buoy underrated "leave the draft" by 30–45 s per rollout and made
+the oracle draft when it shouldn't (docs/pomdp_v1.md §8).
 
-What the rollout and the solo tail may know depends on the problem, so each planner's
-leaves value only the information that planner will actually have:
-- `SwimPOMDP` (POMCPOW): the rollout acts only on simulated noisy sights (bearing noise
-  σo, re-aim on the next cycle, first sight after `sight_every` cycles), and the solo
-  tail is `time_to_go_naive` (pursuit without knowing the current, paying for sights).
-  A heading error at the leaf therefore costs time until a sight finds it. Whether the
-  agent is on the feet is taken from the state (it observes that, with some noise).
-- `SwimMDP` (oracle): the rollout re-aims using the true bearing, and the solo tail is
-  `time_to_go` (current-compensating aim, no sights needed).
+What the base policy may know depends on the problem:
+- `SwimPOMDP` (POMCPOW): it acts only on simulated noisy sights and the root belief's
+  estimates (`est`), like the search above it. After each sight it re-aims at the
+  observed bearing plus the compensation angle Δ; between sights it turns to cancel the
+  expected drift (−b̄·τ0). It sights on the schedule the noise model implies
+  (`next_sight`): rarely far out, more often close in, and a last straight leg that
+  reaches the buoy with 95% probability. (A fixed interval of 15 cycles swam ~50 m
+  between sights, often missed the 3 m finish radius and circled the buoy, which made
+  the planner sight every 2 cycles to keep its leaves away from that.) The rollout stops
+  once the leaf's heading error no longer matters (see `leaf_value_observed`), at most
+  `rollout_steps` cycles; the tail is `remaining_time_estimate` for the same policy.
+- `SwimMDP` (oracle): the current-compensating aim from the true state and no sights,
+  which is how the oracle itself steers, for `rollout_steps` cycles; the tail is
+  `time_to_go` or the feet.
 """
-@with_kw struct SwimLeafValue{R<:AbstractRNG}
+struct SwimLeafValue{R<:AbstractRNG}
     p::SwimParams
     rng::R
-    rollout_steps::Int = 100         # ~4–5 min of race: long enough to feel the cost of swimming off line
-    sight_every::Int = 3
+    rollout_steps::Int       # POMCPOW: a cap (its rollouts stop at the first re-aim); oracle: the length
+    est::RootEstimates       # defines the base policy (POMCPOW only)
 end
-SwimLeafValue(p::SwimParams, rng::AbstractRNG; kw...) = SwimLeafValue(; p = p, rng = rng, kw...)
+SwimLeafValue(p::SwimParams, rng::AbstractRNG; rollout_steps::Integer = 100,
+              est::RootEstimates = RootEstimates(p)) = SwimLeafValue(p, rng, Int(rollout_steps), est)
 
-"""Rollout re-aiming from noisy simulated sights only; then the naive / drafting tail."""
-function leaf_value_observed(e::SwimLeafValue, s::SwimState)
-    p, N = e.p, e.sight_every
-    R, pending, due = 0.0, 0.0, false
-    for k in 0:e.rollout_steps-1
-        isterminal_state(p, s) && return R
+"""
+    base_policy_rollout(p, est, s, rng; bearing = NaN, next = 1, steps, stop_at_reaim = false)
+        -> (reward, state)
+
+Run the observation-driven base policy (see `SwimLeafValue`) from `s` for at most `steps`
+cycles or to the finish. `bearing` is the bearing of a sight just taken (it re-aims with
+it on the first cycle; NaN if none) and `next` the cycles until its next scheduled sight.
+With `stop_at_reaim`, it stops after the first cycle that re-aims from a sight (on a
+leader's feet that is the cycle after the sight that ends the draft).
+"""
+function base_policy_rollout(p::SwimParams, est::RootEstimates, s::SwimState, rng::AbstractRNG;
+                             bearing::Float64 = NaN, next::Int = 1, steps::Int, stop_at_reaim::Bool = false)
+    # its believed speed toward the buoy, for timing its sights
+    speed(s) = (a = agent(s); last(compensating_aim(p, a.x, a.y, a.v, est.ĉ)))
+    R, due = 0.0, false
+    for _ in 1:steps
+        isterminal_state(p, s) && break
         on_feet = following(agent(s))
-        sight = !on_feet && (due || k % N == N - 1)
-        turn = on_feet ? 0.0 : clamp_turn(p, pending)
-        a = SwimAction(sight, turn, on_feet)
-        s, r = step_race(p, s, a, e.rng)
+        reaim = !on_feet && !isnan(bearing)
+        if on_feet
+            a = SwimAction(false, 0.0, true)
+        else
+            turn = reaim ? wrap(bearing + est.Δ) : -est.b̄ * p.τ0
+            a = SwimAction(due || next <= 1, clamp_turn(p, turn), false)
+        end
+        s, r = step_race(p, s, a, rng)
         R += r
-        pending = on_feet ? 0.0 : pending - turn
-        due = on_feet && !following(agent(s))        # just lost the draft: sight next
-        if sight
-            pending = rand(e.rng, SwimObsDist(p, a, s)).bearing
-            due = false
+        reaim && stop_at_reaim && break
+        bearing = NaN
+        if a.sight
+            ob = rand(rng, SwimObsDist(p, a, s))
+            bearing, due = ob.bearing, false
+            next = next_sight(p, est, ob.range, agent(s).v, speed(s))
+        else
+            on_feet || (next -= 1)
+            due = on_feet && !following(agent(s))       # just lost the draft: sight next
         end
     end
-    isterminal_state(p, s) && return R
-    return R - remaining_time_estimate(p, s)
+    return R, s
 end
 
-"""Rollout re-aiming with the true bearing; then the full-information / drafting tail."""
+"""
+    leaf_value_observed(e, s, node = nothing)
+
+Rollout of the observation-driven base policy (`base_policy_rollout`), then its
+closed-form tail (`remaining_time_estimate`). The tail models a swimmer that has just
+re-aimed; what it can't see is the heading error the leaf's state already carries. That
+error lasts only until the base policy's next re-aim, so the rollout stops there:
+- the leaf's observation was a sight: after the first cycle, which re-aims with it;
+- otherwise when it last sighted is unknown: it enters the schedule that applies at the
+  state's distance from the buoy at a random cycle, and stops after the re-aim that
+  follows its first sight;
+- on a leader's feet: it stays there, sights as soon as the draft ends, and stops after
+  that re-aim. It doesn't stop at once, although the heading error doesn't matter there:
+  the drafting closed form (`time_to_go_draft`) ignores the ways a draft ends early, such
+  as the leader starting to draft someone else, and is off by 35–80 s early in a race.
+At most `rollout_steps` cycles, which binds only on the feet (solo legs are at most
+`n_far` ≈ 25–46 cycles).
+
+Stopping at a time the rollout itself decides adds no bias as long as the tail is the
+same policy's expected remaining time, and stopping as early as that allows keeps the
+variance low: a 100-cycle rollout made the leaves too noisy for 300 queries to tell
+whether a 1 s sight pays, and with no rollout at all no sight ever seemed to.
+"""
+function leaf_value_observed(e::SwimLeafValue, s::SwimState, node = nothing)
+    p, est = e.p, e.est
+    o = node isa POMCPOW.POWTreeObsNode ? node.tree.o_labels[node.node] : nothing
+    a0 = agent(s)
+    _, u = compensating_aim(p, a0.x, a0.y, a0.v, est.ĉ)
+    if o !== nothing && o.sighted
+        bearing, next = o.bearing, next_sight(p, est, o.range, a0.v, u)
+    else
+        bearing, next = NaN, rand(e.rng, 1:next_sight(p, est, dist_to_buoy(p, a0.x, a0.y), a0.v, u))
+    end
+    R, s = base_policy_rollout(p, est, s, e.rng; bearing, next, steps = e.rollout_steps, stop_at_reaim = true)
+    isterminal_state(p, s) && return R
+    return R - remaining_time_estimate(p, s, est)
+end
+
+"""Rollout steering by the true compensating aim, no sights; then the full-information / drafting tail."""
 function leaf_value_informed(e::SwimLeafValue, s::SwimState)
-    p, N = e.p, e.sight_every
-    R, since = 0.0, 0                                # cycles since the last sight
-    for _ in 0:e.rollout_steps-1
+    p = e.p
+    R = 0.0
+    for _ in 1:e.rollout_steps
         isterminal_state(p, s) && return R
         a = agent(s)
-        if following(a)                              # stay on the feet; sight once released
-            act, since = SwimAction(false, 0.0, true), 0
-        else
-            turn = since % N == 1 ? wrap(bearing_to_buoy(p, a.x, a.y) - a.ψ) : 0.0
-            act, since = SwimAction(since % N == 0, turn, false), since + 1
-        end
+        act = following(a) ? SwimAction(false, 0.0, true) :
+                             SwimAction(false, wrap(compensating_heading(p, s) - a.ψ), false)
         s, r = step_race(p, s, act, e.rng)
         R += r
     end
@@ -225,19 +312,38 @@ end
 # estimate_value(est, mdp, s, depth).
 # With shaping, the leaf value is measured relative to the potential (see `SwimPOMDP`).
 MCTS.estimate_value(e::SwimLeafValue, m::SwimPOMDP, s::SwimState, h, steps) =
-    leaf_value_observed(e, s) + (m.shaped ? remaining_time_estimate(m.params, s) : 0.0)
+    leaf_value_observed(e, s, h) + (m.shaping === nothing ? 0.0 : remaining_time_estimate(m.params, s, m.shaping))
 MCTS.estimate_value(e::SwimLeafValue, m::SwimMDP, s::SwimState, depth) = leaf_value_informed(e, s)
 
 """
-    pomcpow_planner(m; tree_queries = 1000, max_time = Inf, max_depth = 30, c = 10.0,
-                    k_action = 4.0, alpha_action = 0.25, k_observation = 4.0,
-                    alpha_observation = 0.25, rollout_steps = 100, sight_prob = 0.3,
-                    follow_prob = 0.7, obs_bins = (5°, 0.2, 10 m), rng)
+    SwimPlanner
 
-A POMCPOW planner for `SwimPOMDP` `m` using the shared action generator and leaf value.
-Use it with the particle filter from `belief_updater`. `c` is the UCB exploration
-constant, in seconds of race time (rewards are −seconds). `sight_prob` and
-`follow_prob` set how often the action generator proposes sighting and following.
+POMCPOW for the swim race (from `pomcpow_planner`). Before each search it sets the
+`RootEstimates` from the belief it is asked to act on; the action generator, the leaf
+rollouts and the shaping potential all read them during that search.
+"""
+struct SwimPlanner{P<:Policy,G<:SwimActionGenerator} <: Policy
+    pomcpow::P
+    gen::G
+end
+function POMDPTools.action_info(pl::SwimPlanner, b)
+    set_estimates!(pl.gen, b)
+    return POMDPTools.action_info(pl.pomcpow, b)
+end
+POMDPs.action(pl::SwimPlanner, b) = first(POMDPTools.action_info(pl, b))
+
+"""
+    pomcpow_planner(m; tree_queries = 1000, max_time = Inf, max_depth = 30, c = 10.0,
+                    turn_mode = :observed, shaped = true, obs_bins = (5°, 0.2, 10 m),
+                    rollout_steps = 100, rng, <ablations>)
+
+A POMCPOW planner (`SwimPlanner`) for `SwimPOMDP` `m` using the shared action generator
+and leaf value. Use it with the particle filter from `belief_updater`. `c` is the UCB exploration
+constant, in seconds of race time (rewards are −seconds). The defaults are the final
+design (docs/pomdp_v1.md §4).
+
+`turn_mode = :observed`: steer from the real belief and from simulated observations only
+(never from a node's particles) and search over sighting and drafting. See `propose`.
 
 `obs_bins = (bearing_bin, log_range_bin, offset_bin)`: the planner simulates sights
 rounded to these bins (about one noise σ each by default; zeros = exact). Without bins, every
@@ -247,9 +353,13 @@ behaves as if it knew the current, and over-values sighting in a current.
 `shaped = true` plans with potential-based reward shaping (see `SwimPOMDP`), which
 removes the spread in remaining time between particles from the value estimates.
 
-`final` picks the action to take: `:maxq` (highest estimated value, POMCPOW's default) or
-`:maxtries` (most visited, which is less sensitive to lucky estimates of rarely tried
-actions).
+The leaf rollouts, the closed-form tail and the shaping potential all describe one base
+policy, defined by the root estimates (`RootEstimates`), including its sight schedule.
+
+Ablations (variants tried along the way; not tuned, kept to reproduce docs/pomdp_v1.md
+§4): `turn_mode = :search` or `:ce`; `sight_prob`, `follow_prob` and `first_aim`, which
+shape `:search` proposals and do nothing in `:observed` mode; `final = :maxtries` (most visited instead of highest value);
+`k_observation`/`alpha_observation` (observation widening); `shaped = false`.
 """
 function pomcpow_planner(m::SwimPOMDP; tree_queries::Int = 1000, max_time::Float64 = Inf,
                          max_depth::Int = 30, c::Float64 = 10.0,
@@ -258,19 +368,23 @@ function pomcpow_planner(m::SwimPOMDP; tree_queries::Int = 1000, max_time::Float
                          rollout_steps::Int = 100, sight_prob::Float64 = 0.3,
                          follow_prob::Float64 = 0.7, obs_bins = (deg2rad(5.0), 0.2, 10.0),
                          final::Symbol = :maxq, first_aim::Symbol = :compensating,
-                         turn_mode::Symbol = :observed, rollout_sight_every::Int = 3,
+                         turn_mode::Symbol = :observed,
                          shaped::Bool = true, tree_in_info::Bool = false,
                          rng::AbstractRNG = Random.default_rng())
     p = m.params
+    turn_mode === :search || (sight_prob == 0.3 && follow_prob == 0.7 && first_aim === :compensating) ||
+        @warn "sight_prob, follow_prob and first_aim only affect turn_mode = :search" turn_mode sight_prob follow_prob first_aim
     # POMCPOW derives a depth limit from log(eps)/log(γ), undefined at γ = 1; plan with
     # γ = 1 − 1e-9 instead (a ~5e-7 relative change over a whole race)
     p.discount < 1 || (p = setproperties(p, (discount = 1 - 1e-9,)))
-    m = SwimPOMDP{n_swimmers(m)}(p, Float64.(Tuple(obs_bins)), shaped)
+    gen = SwimActionGenerator(p, rng; sight_prob, follow_prob, first_aim, turn_mode)
+    est = gen.est                     # one set of root estimates for generator, leaf and potential
+    m = SwimPOMDP{n_swimmers(m)}(p, Float64.(Tuple(obs_bins)), shaped ? est : nothing)
     solver = POMCPOWSolver(; tree_queries, max_time, max_depth, criterion = MaxUCB(c),
                            k_action, alpha_action, k_observation, alpha_observation,
-                           estimate_value = SwimLeafValue(p, rng; rollout_steps, sight_every = rollout_sight_every),
-                           next_action = SwimActionGenerator(p, rng; sight_prob, follow_prob, first_aim, turn_mode),
+                           estimate_value = SwimLeafValue(p, rng, rollout_steps, est),
+                           next_action = gen,
                            final_criterion = final === :maxtries ? MaxTries() : MaxQ(),
                            default_action = SwimAction(), tree_in_info, rng)
-    return solve(solver, m)
+    return SwimPlanner(solve(solver, m), gen)
 end

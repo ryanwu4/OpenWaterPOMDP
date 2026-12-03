@@ -8,6 +8,7 @@ using Parameters: @with_kw
 using ConstructionBase: setproperties
 using POMDPs
 using POMDPTools: ImplicitDistribution, HistoryRecorder, state_hist, action_hist, reward_hist
+import POMDPTools
 using ParticleFilters
 using MCTS
 using POMCPOW
@@ -18,13 +19,13 @@ using Printf: @sprintf
 
 export SwimParams, Swimmer, SwimState, SwimAction, AGENT
 export SwimMDP, SwimPOMDP, SwimActionSpace, SwimObs, SwimObsDist
-export FieldRulePolicy, reset!, SightEveryN, BaselineUpdater, BaselineMemory, CompensatingAimPolicy
+export SightEveryN, BaselineUpdater, BaselineMemory, CompensatingAimPolicy
 export race_metrics, time_to_go, time_to_go_naive, time_to_go_draft, pursuit_time, compensating_aim
-export SwimActionGenerator, SwimLeafValue, pomcpow_planner, oracle_planner
+export SwimActionGenerator, SwimLeafValue, SwimPlanner, RootEstimates, pomcpow_planner, oracle_planner
 export RaceCondition, condition_grid, condition_params, CURRENTS, PACE_PCTS, FIELD_SIZES
-export PolicySpec, BaselineSpec, POMCPOWSpec, OracleSpec, CompensatingSpec, CertaintyEquivalentSpec, run_race, evaluate
+export PolicySpec, BaselineSpec, POMCPOWSpec, OracleSpec, CompensatingSpec, CertaintyEquivalentSpec, run_race, evaluate_policies
 export CertaintyEquivalentPolicy
-export initial_belief, belief_updater, belief_summary, Roughening
+export initial_belief, belief_updater, belief_summary, Rejuvenation, SwimBelief, SwimFilter
 export step_race, advance!, sample_initial_state, check_invariants
 export agent, following, pausing, bearing_to_buoy, dist_to_buoy
 

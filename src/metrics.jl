@@ -45,7 +45,8 @@ end
     race_metrics(hist)
 
 Statistics of the agent's race from a `run_trace` result or a `SimHistory` (from
-`HistoryRecorder`).
+`HistoryRecorder`). `draft_time` counts each cycle in which the agent was following at
+the start of the cycle, so it can be off by up to one cycle (~2.5 s) at each end of a draft.
 """
 race_metrics(hist) = race_metrics(collect(state_hist(hist)), collect(action_hist(hist)),
                                   collect(reward_hist(hist)))

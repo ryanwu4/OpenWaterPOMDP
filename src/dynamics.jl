@@ -126,7 +126,21 @@ function time_to_go_naive(p::SwimParams, s; sight_every::Int = 5)
 end
 
 """
-    time_to_go_draft(p, s; informed = false, sight_every = 5)
+    solo_time(p, x, y, v, c, ĉ, sight_every)
+
+Remaining time for a swimmer at (x, y), pace `v`, in current `c`, that aims to cancel an
+*estimated* current `ĉ` and re-aims at every sight, one every `sight_every` cycles. The
+part of the current it has compensated for leaves it heading straight at the buoy at
+the compensated ground speed; the rest, c − ĉ, pushes it off line and makes the path a
+pursuit curve. ĉ = 0 gives naive pursuit (`time_to_go_naive`); ĉ = c, a straight line.
+"""
+function solo_time(p::SwimParams, x, y, v, c, ĉ, sight_every::Real)
+    _, g = compensating_aim(p, x, y, sighting_speed(p, v, sight_every), ĉ)
+    return pursuit_time(p, x, y, g, c - ĉ)
+end
+
+"""
+    time_to_go_draft(p, s; informed = false, sight_every = 5, ĉ = 0, solo = nothing)
 
 Closed-form remaining time if the agent stays on its leader's feet from state `s`, or
 `Inf` if it isn't following. A follower moves at min(leader speed, (1+β)v) and doesn't
@@ -135,11 +149,14 @@ the current, and the follower inherits that line.
 - If the agent can hold the leader ((1+β)v ≥ leader speed, sight pauses included), the
   agent finishes with the leader: the leader's own pursuit time, plus the gap.
 - Otherwise the gap opens at (leader speed − (1+β)v) and the draft breaks after
-  (g_max − gap) / (that rate) seconds. The agent then swims solo for the rest:
-  re-aiming and sighting every `sight_every` cycles, or (`informed = true`, for the
-  oracle) with the current-compensating aim.
+  (g_max − gap) / (that rate) seconds. The agent then swims solo for the rest
+  (`solo_time`): compensating for an estimated current `ĉ` and sighting every
+  `sight_every` cycles (ĉ = 0: naive re-aiming), or (`informed = true`, for the oracle)
+  with the current-compensating aim and no sights, or as `solo(x, y)`, the remaining
+  time from the point (x, y) where the draft breaks, if given.
 """
-function time_to_go_draft(p::SwimParams, s; informed::Bool = false, sight_every::Int = 5)
+function time_to_go_draft(p::SwimParams, s; informed::Bool = false, sight_every::Real = 5,
+                          ĉ = SVector(0.0, 0.0), solo = nothing)
     a = s.swimmers[1]
     following(a) || return Inf
     l = s.swimmers[a.leader]
@@ -151,9 +168,10 @@ function time_to_go_draft(p::SwimParams, s; informed::Bool = false, sight_every:
     t_all <= t_hold && return t_all
     f = 1 - t_hold / t_all                           # distance fraction left after the draft
     x, y = p.L - (p.L - a.x) * f, a.y * f
+    solo === nothing || return t_hold + solo(x, y)
     if informed
         _, g = compensating_aim(p, x, y, a.v, s.c)
         return t_hold + max(dist_to_buoy(p, x, y) - p.finish_radius, 0.0) / max(g, 0.05)
     end
-    return t_hold + pursuit_time(p, x, y, sighting_speed(p, a.v, sight_every), s.c)
+    return t_hold + solo_time(p, x, y, a.v, s.c, ĉ, sight_every)
 end

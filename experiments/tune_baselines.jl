@@ -13,7 +13,7 @@ const NS = 1:24
 const TUNING_SEEDS = 1001:1020
 
 specs = [BaselineSpec(N, d) for N in NS for d in (false, true)]
-df = evaluate(condition_grid(), specs, TUNING_SEEDS)
+df = evaluate_policies(condition_grid(), specs, TUNING_SEEDS)
 mkpath(joinpath(@__DIR__, "..", "results"))
 CSV.write(joinpath(@__DIR__, "..", "results", "baseline_tuning.csv"), df)
 

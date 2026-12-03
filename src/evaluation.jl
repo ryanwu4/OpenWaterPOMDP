@@ -7,7 +7,7 @@
 #     current-compensating heuristic
 #   - run_race: one race for one (params, policy, seed); seeds are paired, so every
 #     policy sees the same initial race state and the same simulation random stream
-#   - evaluate: all (condition, policy, seed) jobs on all threads, as a DataFrame
+#   - evaluate_policies: all (condition, policy, seed) jobs on all threads, as a DataFrame
 
 """An evaluation condition: current speed (m/s, cross-course), agent pace percentile, field size."""
 struct RaceCondition
@@ -44,24 +44,28 @@ struct BaselineSpec <: PolicySpec
     draft::Bool
 end
 
-"""POMCPOW with the particle filter."""
+"""
+POMCPOW with the particle filter. The defaults are the final design (docs/pomdp_v1.md
+§4). The fields under "ablations" reproduce the variants tried along the way; they
+are not tuned and some (marked) do nothing with the default `turn_mode`.
+"""
 @with_kw struct POMCPOWSpec <: PolicySpec
     tree_queries::Int = 1000
     max_time::Float64 = Inf
     max_depth::Int = 30
-    c::Float64 = 10.0
+    c::Float64 = 10.0                # UCB exploration constant, seconds
     n_particles::Int = 1000
-    sight_prob::Float64 = 0.3        # how often the action generator proposes a sight
-    follow_prob::Float64 = 0.7       # ... and proposes following when a leader is in reach
+    turn_mode::Symbol = :observed    # leak-free steering, search over sighting and drafting
+    shaped::Bool = true              # potential-based reward shaping (variance reduction)
     obs_bins::NTuple{3,Float64} = (deg2rad(5.0), 0.2, 10.0)   # planner-only sight bins (bearing, log-range, offset); zeros = exact
+    rollout_steps::Int = 100         # cap on the leaf rollout, cycles (it stops at the first re-aim)
+    # ablations (see docs/pomdp_v1.md §4, "How we got here")
+    sight_prob::Float64 = 0.3        # chance of proposing a sight; turn_mode = :search only
+    follow_prob::Float64 = 0.7       # chance of proposing "follow" (× chance a leader is in reach); :search only
+    first_aim::Symbol = :compensating   # sensible action's aim, :compensating or :naive; :search only
+    final::Symbol = :maxq            # final action: :maxq (highest value) or :maxtries (most visited)
     k_observation::Float64 = 4.0     # observation widening: at most k·N^α branches per action
     alpha_observation::Float64 = 0.25
-    final::Symbol = :maxq            # final action: :maxq (highest value) or :maxtries (most visited)
-    first_aim::Symbol = :compensating   # the generator's sensible action: :compensating or :naive aim
-    shaped::Bool = true              # plan with potential-based reward shaping (variance reduction)
-    rollout_steps::Int = 100         # leaf rollout length, cycles
-    turn_mode::Symbol = :observed    # :observed (leak-free steering; search sight/draft), :ce, or :search (varied turns)
-    rollout_sight_every::Int = 3     # sight interval of the leaf rollout policy, cycles
 end
 
 """DPW oracle on the fully observed problem."""
@@ -70,7 +74,8 @@ end
     max_time::Float64 = Inf
     depth::Int = 30
     c::Float64 = 10.0
-    sight_prob::Float64 = 0.3
+    turn_mode::Symbol = :observed    # must match POMCPOW's for a fair comparison
+    sight_prob::Float64 = 0.3        # used only with turn_mode = :search
     follow_prob::Float64 = 0.7
     rollout_steps::Int = 100
 end
@@ -107,7 +112,7 @@ function simulate_spec(spec::POMCPOWSpec, p, s0, seed)
     planner = pomcpow_planner(m; spec.tree_queries, spec.max_time, spec.max_depth, spec.c,
                               spec.sight_prob, spec.follow_prob, spec.obs_bins,
                               spec.k_observation, spec.alpha_observation, spec.final, spec.first_aim,
-                              spec.shaped, spec.rollout_steps, spec.turn_mode, spec.rollout_sight_every,
+                              spec.shaped, spec.rollout_steps, spec.turn_mode,
                               rng = job_rng(seed, :planner))
     up = belief_updater(m; n = spec.n_particles, rng = job_rng(seed, :filter))
     b0 = initial_belief(m, s0, spec.n_particles, job_rng(seed, :belief))
@@ -117,7 +122,7 @@ end
 function simulate_spec(spec::OracleSpec, p, s0, seed)
     m = SwimMDP(p)
     planner = oracle_planner(m; spec.n_iterations, spec.max_time, spec.depth, spec.c,
-                             spec.sight_prob, spec.follow_prob, spec.rollout_steps,
+                             spec.rollout_steps, spec.turn_mode, spec.sight_prob, spec.follow_prob,
                              rng = job_rng(seed, :planner))
     return run_trace(m, planner, s0, job_rng(seed, :sim))
 end
@@ -148,7 +153,7 @@ function run_race(p::SwimParams, spec::PolicySpec, seed::Integer)
 end
 
 """
-    evaluate(conditions, specs, seeds; overrides = (;), progress = true, checkpoint = nothing)
+    evaluate_policies(conditions, specs, seeds; overrides = (;), progress = true, checkpoint = nothing)
 
 Run every (condition, policy spec, seed) combination on all threads. `specs` is either
 a vector of specs used for every condition, or a function `cond -> vector of specs`.
@@ -160,7 +165,7 @@ and races already in it (same condition, policy label and seed) are skipped. An
 interrupted run therefore resumes where it left off when started again with the same
 checkpoint; the returned DataFrame contains the earlier rows as well.
 """
-function evaluate(conditions, specs, seeds; overrides = (;), progress::Bool = true,
+function evaluate_policies(conditions, specs, seeds; overrides = (;), progress::Bool = true,
                   checkpoint::Union{Nothing,AbstractString} = nothing)
     spec_fn = specs isa Function ? specs : (_ -> specs)
     jobs = [(c, s, seed) for c in conditions for s in spec_fn(c) for seed in seeds]

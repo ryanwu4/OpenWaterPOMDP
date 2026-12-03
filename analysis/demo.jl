@@ -5,7 +5,8 @@
 # The race is condition (0.3 m/s cross-current, slow agent at the field's 25th pace
 # percentile, 10 field swimmers) from the main comparison, replayed with the same seed and
 # random streams, so it is exactly the race in results/comparison.csv. The default seed 4
-# is a showcase rather than a typical race: POMCPOW drafts for a while and wins clearly.
+# is a showcase rather than a typical race: POMCPOW wins clearly (1108 s against the
+# baseline's 1189 s in the v4 comparison), with 29 sights and only a brief draft.
 #
 # Left panel: the whole course. POMCPOW's agent (red) with its belief about its own
 #   position (red dots: particles), the field (blue), and the tuned sight-every-N baseline
@@ -36,7 +37,7 @@ s0 = rand(O.job_rng(SEED, :init), initialstate(SwimMDP(p)))
 planner = pomcpow_planner(m; spec.tree_queries, spec.max_time, spec.max_depth, spec.c,
                           spec.sight_prob, spec.follow_prob, spec.obs_bins,
                           spec.k_observation, spec.alpha_observation, spec.final, spec.first_aim,
-                          spec.shaped, spec.rollout_steps, spec.turn_mode, spec.rollout_sight_every,
+                          spec.shaped, spec.rollout_steps, spec.turn_mode,
                           rng = O.job_rng(SEED, :planner))
 up = belief_updater(m; n = spec.n_particles, rng = O.job_rng(SEED, :filter))
 b = initialize_belief(up, initial_belief(m, s0, spec.n_particles, O.job_rng(SEED, :belief)))
