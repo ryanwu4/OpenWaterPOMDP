@@ -5,6 +5,9 @@
 # Writes to docs/figures/ (PDF + 300 dpi PNG, styled by analysis/style.jl):
 #   finish_times  mean finish time (± s.e. over seeds) vs current, one panel per
 #                 (field size K, agent pace); full text width
+#
+# The figures show the policies in SHOWN (style.jl): the compensating aim is left out, as
+# the oracle matches it.
 #   gaps          POMCPOW's gain over the better tuned baseline (top row) and the value of
 #                 information, POMCPOW − oracle (bottom row), vs current; one column per K,
 #                 one line per agent pace; full text width
@@ -37,15 +40,15 @@ for (r, K) in enumerate(Ks), (c, q) in enumerate(paces)
     plt = plot(; title = "K = $K, $(pace_label(q))", legend = false, xaxis_current...,
                xlabel = r == length(Ks) ? CURRENT_LABEL : "", ylabel = c == 1 ? "Finish time (s)" : "",
                xformatter = r == length(Ks) ? :auto : (_ -> ""))
-    for (j, f) in enumerate(ORDER)
+    for (j, f) in enumerate(SHOWN)
         g = sort(s[(s.K .== K) .& (s.pace_pct .== q) .& (s.family .== f), :], :current)
         nrow(g) == 0 && continue
-        errorline!(plt, g.current .+ dodge(j, length(ORDER)), g.t, g.t_se; policy_style(f)...)
+        errorline!(plt, g.current .+ dodge(j, length(SHOWN)), g.t, g.t_se; policy_style(f)...)
     end
     push!(panels, plt)
 end
-fig = plot(legend_panel(columns = 3), plot(panels..., layout = (length(Ks), length(paces))),
-           layout = grid(2, 1, heights = [0.06, 0.94]), size = figsize(COL2, 390))
+fig = plot(legend_panel(), plot(panels..., layout = (length(Ks), length(paces))),
+           layout = grid(2, 1, heights = [0.045, 0.955]), size = figsize(COL2, 380))
 save_figure(fig, "finish_times")
 
 # --- 2. gain over the better baseline, and value of information (paired by seed) -------
@@ -93,8 +96,7 @@ fig = plot(leg, plot(rows..., layout = (2, length(Ks)), link = :y),
 save_figure(fig, "gaps")
 
 # --- 3. behaviour ----------------------------------------------------------------------
-# Sights: the oracle and compensating aim know the state and never sight, so they are left
-# out. Drafting: only the policies that can draft, over races with a field (K > 0); the
+# Sights: the oracle knows the state and never sights, so it is left out. Drafting: only the policies that can draft, over races with a field (K > 0); the
 # others never draft.
 SIGHTERS = ["baseline", "baseline_draft", "certainty_equivalent", "pomcpow"]
 DRAFTERS = ["baseline_draft", "pomcpow", "oracle"]
@@ -114,6 +116,6 @@ for f in DRAFTERS
     h = sort(d[d.family .== f, :], :pace_pct)
     plot!(p4, h.pace_pct, 100 .* h.df; policy_style(f)...)
 end
-fig = plot(legend_panel(ORDER[1:5]; columns = 5), plot(p3, p4, layout = (1, 2)),
+fig = plot(legend_panel(), plot(p3, p4, layout = (1, 2)),
            layout = grid(2, 1, heights = [0.09, 0.91]), size = figsize(COL2, 210))
 save_figure(fig, "behavior")

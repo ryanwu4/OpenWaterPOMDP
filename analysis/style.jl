@@ -45,9 +45,12 @@ const MSW = lw(0.5)                       # marker outlines and error bars, 0.5 
 # Policies, in legend order. Colours are Okabe–Ito (checked for colour-vision deficiency
 # with the dataviz palette validator); the baselines are greys. Identity never rests on
 # colour alone: each policy also has its own marker, and the line style groups them
-# (dashed = tuned baselines, solid = belief-based planners, dotted = full-information
-# references).
+# (dashed = tuned baselines, solid = belief-based planners, dotted = full information).
 const ORDER = ["baseline", "baseline_draft", "certainty_equivalent", "pomcpow", "oracle", "compensating"]
+# The policies the figures show. The compensating aim is left out: the oracle matches it
+# (−0.9 ± 0.3 s, docs §7) and swims the same path unless drafting, so it adds nothing but
+# clutter. Add "compensating" back here to show it everywhere.
+const SHOWN = ["baseline", "baseline_draft", "certainty_equivalent", "pomcpow", "oracle"]
 const NAMES = Dict("baseline" => "Sight every N", "baseline_draft" => "Sight every N + draft",
                    "certainty_equivalent" => "Certainty equivalent", "pomcpow" => "POMCPOW",
                    "oracle" => "Oracle (DPW)", "compensating" => "Compensating aim")
@@ -79,7 +82,7 @@ function errorline!(plt, x, y, err; style...)
 end
 
 """A legend-only panel (no axes): one entry per policy in `fams`, in `columns` columns."""
-function legend_panel(fams = ORDER; columns = length(fams), kw...)
+function legend_panel(fams = SHOWN; columns = length(fams), kw...)
     plt = plot(; framestyle = :none, legend = :top, legend_columns = columns, kw...)
     for f in fams
         plot!(plt, [NaN], [NaN]; policy_style(f)...)

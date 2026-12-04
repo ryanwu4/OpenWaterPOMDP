@@ -1,19 +1,18 @@
-# compare_policies.jl — every policy racing the same race, in a few representative scenarios.
+# compare_policies.jl — the policies racing the same race, in a few representative scenarios.
 #
 #   julia --project=analysis -t auto analysis/compare_policies.jl
 #
-# For each scenario, one race is replayed for every policy with the same seed as in the
-# main comparison (same start, same random streams, so the races match
-# results/comparison.csv). The seed is the "typical" one: POMCPOW's gain over the
+# For each scenario, one race is replayed for each policy in SHOWN (style.jl: all but the
+# compensating aim, which the oracle matches), with the same seed as in the main
+# comparison (same start, same random streams, so the races match results/comparison.csv). The seed is the "typical" one: POMCPOW's gain over the
 # baseline on it is closest to the median over the 20 seeds.
 #
 # Writes to docs/figures/ (PDF + 300 dpi PNG, styled by analysis/style.jl), both full text
 # width:
-#   policy_paths  the replayed race of each scenario: every policy's path, with sights as
+#   policy_paths  the replayed race of each scenario: each policy's path, with sights as
 #                 dots and drafting as thick translucent segments; each panel's legend gives
 #                 the finish times. The lateral axis is stretched: paths stray tens of
-#                 metres over a 1500 m course. The oracle's path is mostly hidden under the
-#                 compensating aim's: it swims that aim unless it is drafting.
+#                 metres over a 1500 m course.
 #   policy_seeds  all 20 seeds of each scenario: finish time relative to the tuned
 #                 never-draft baseline (paired by seed, below 0 = faster), with the mean ±
 #                 s.e. (black diamond). The replayed seed is outlined in black. The x-range is clipped
@@ -41,8 +40,7 @@ function specs(c)
     q = first(rows(c).queries)
     return Dict("baseline" => BaselineSpec(N, false), "baseline_draft" => BaselineSpec(Nd, true),
                 "certainty_equivalent" => CertaintyEquivalentSpec(N),
-                "pomcpow" => POMCPOWSpec(tree_queries = q), "oracle" => OracleSpec(n_iterations = q),
-                "compensating" => CompensatingSpec())
+                "pomcpow" => POMCPOWSpec(tree_queries = q), "oracle" => OracleSpec(n_iterations = q))
 end
 
 # the typical seed: POMCPOW's paired gain over the baseline closest to the median
@@ -53,7 +51,7 @@ function typical_seed(c)
 end
 
 # replay every policy on each scenario's typical seed, in parallel
-jobs = [(i, f, typical_seed(c)) for (i, c) in enumerate(SCENARIOS) for f in ORDER]
+jobs = [(i, f, typical_seed(c)) for (i, c) in enumerate(SCENARIOS) for f in SHOWN]
 traces = Dict{Tuple{Int,String},Any}()
 lk = ReentrantLock()
 Threads.@threads :dynamic for (i, f, seed) in jobs
@@ -67,7 +65,7 @@ Threads.@threads :dynamic for (i, f, seed) in jobs
 end
 
 # check the replays reproduce the comparison
-for (i, c) in enumerate(SCENARIOS), f in ORDER
+for (i, c) in enumerate(SCENARIOS), f in SHOWN
     seed = typical_seed(c)
     recorded = only(rows(c)[(rows(c).family .== f) .& (rows(c).seed .== seed), :time])
     replay = race_metrics(traces[(i, f)]).time
@@ -84,7 +82,7 @@ function path_panel(i, c; first_col, last_row)
     plt = plot(; title, legend = :outerbottom, legend_columns = 2, xticks = 0:500:1500,
                xlims = (-30, p.L + 40), xlabel = last_row ? "Distance along course (m)" : "",
                ylabel = first_col ? "Lateral position (m)" : "")
-    for f in ORDER
+    for f in SHOWN
         t = traces[(i, f)]
         xs = [agent(s).x for s in t.states]; ys = [agent(s).y for s in t.states]
         col = COLORS[f]
@@ -105,7 +103,7 @@ tops = [path_panel(i, c; first_col = isodd(i), last_row = i > 2) for (i, c) in e
 save_figure(plot(tops..., layout = (2, 2), size = figsize(COL2, 370)), "policy_paths")
 
 # --- all seeds, paired against the baseline ----------------------------------------------
-const OTHERS = ORDER[2:end]
+const OTHERS = SHOWN[2:end]
 function seeds_panel(i, c)
     w = unstack(rows(c), :seed, :family, :time)
     ds = [w[!, f] .- w.baseline for f in OTHERS]
@@ -146,5 +144,5 @@ function seeds_panel(i, c)
 end
 
 bottoms = [seeds_panel(i, c) for (i, c) in enumerate(SCENARIOS)]
-save_figure(plot(bottoms..., layout = grid(1, 4, widths = [0.31, 0.23, 0.23, 0.23]), size = figsize(COL2, 150)),
+save_figure(plot(bottoms..., layout = grid(1, 4, widths = [0.31, 0.23, 0.23, 0.23]), size = figsize(COL2, 135)),
             "policy_seeds")
